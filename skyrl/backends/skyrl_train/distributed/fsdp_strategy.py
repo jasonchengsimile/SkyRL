@@ -17,6 +17,11 @@ from loguru import logger
 from packaging import version
 from torch import distributed as dist
 from torch import optim
+from torch.distributed.checkpoint.state_dict import (
+    StateDictOptions,
+    get_model_state_dict,
+    set_model_state_dict,
+)
 from transformers.trainer import get_scheduler
 
 from skyrl.backends.skyrl_train.distributed.fsdp_utils import (
@@ -395,8 +400,14 @@ class FSDPStrategy(DistributedStrategy):
 
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                # FSDP2 state_dict returns DTensors directly; no state_dict_type context needed.
-                model_state_dict = save_model.state_dict()
+                if self.is_lora:
+                    model_state_dict = get_model_state_dict(
+                        save_model,
+                        options=StateDictOptions(ignore_frozen_params=True),
+                    )
+                else:
+                    # FSDP2 state_dict returns DTensors directly; no state_dict_type context needed.
+                    model_state_dict = save_model.state_dict()
                 self.print(f"[rank-{rank}]: Saving model to {model_path}")
                 with io.open_file(model_path, "wb") as f:
                     torch.save(model_state_dict, f)
@@ -423,6 +434,15 @@ class FSDPStrategy(DistributedStrategy):
                     "world_size": world_size,
                     "rank": rank,
                     "rng": self.get_rng_state(),  # Add RNG state for reproducibility
+                    "model_state": "trainable" if self.is_lora else "full",
+                    "base_model": (
+                        {
+                            "path": str(self.model_config.path),
+                            "commit_hash": save_model.config.__dict__.get("_commit_hash"),
+                        }
+                        if self.is_lora
+                        else None
+                    ),
                 }
 
                 # Save extra state
@@ -518,8 +538,24 @@ class FSDPStrategy(DistributedStrategy):
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            # FSDP2: load_state_dict accepts DTensors directly; no state_dict_type context needed.
-            load_model.load_state_dict(model_state_dict, strict=load_module_strict)
+            if extra_state_dict.get("model_state") == "trainable":
+                checkpoint_base_model = extra_state_dict["base_model"]
+                current_base_model = {
+                    "path": str(self.model_config.path),
+                    "commit_hash": load_model.config.__dict__.get("_commit_hash"),
+                }
+                if checkpoint_base_model != current_base_model:
+                    raise ValueError(
+                        f"LoRA checkpoint base model {checkpoint_base_model} does not match {current_base_model}"
+                    )
+                set_model_state_dict(
+                    load_model,
+                    model_state_dict,
+                    options=StateDictOptions(ignore_frozen_params=True, strict=False),
+                )
+            else:
+                # FSDP2: load_state_dict accepts DTensors directly; no state_dict_type context needed.
+                load_model.load_state_dict(model_state_dict, strict=load_module_strict)
             self.print(f"[rank-{rank}]: Successfully loaded model state dict")
 
             # Load optimizer state dict if optimizer object is provided and loading is requested

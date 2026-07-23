@@ -66,6 +66,7 @@ def get_test_actor_config(strategy: str) -> SkyRLTrainConfig:
     ("strategy", "lora", "fully_reshardable", "optimizer_cpu_offload"),
     [
         ("fsdp", False, False, False),
+        pytest.param("fsdp", True, False, False, marks=pytest.mark.lora),
         pytest.param("megatron", False, False, False, marks=pytest.mark.megatron),
         pytest.param("megatron", False, False, True, marks=pytest.mark.megatron),
         pytest.param("megatron", True, False, False, marks=[pytest.mark.megatron, pytest.mark.lora]),
@@ -87,6 +88,7 @@ def get_test_actor_config(strategy: str) -> SkyRLTrainConfig:
     ],
     ids=[
         "fsdp",
+        "fsdp_lora",
         "megatron",
         "megatron_optimizer_cpu_offload",
         "megatron_lora",
