@@ -1,4 +1,5 @@
 import copy
+import os
 from argparse import Namespace
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
@@ -26,7 +27,7 @@ from .utils import (
 from .vllm_router import VLLMRouter
 
 NIXL_SIDE_CHANNEL_BASE_PORT = 5600
-VLLM_START_PORT = 8000
+VLLM_START_PORT = int(os.environ.get("SKYRL_VLLM_START_PORT", "8000"))
 
 
 @dataclass

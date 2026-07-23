@@ -282,7 +282,7 @@ def custom_attention(
 
 def custom_attention_mask(
     batch_size: int,
-    cache_position: torch.Tensor,
+    q_length: int,
     kv_length: int,
     kv_offset: int = 0,
     mask_function: Callable = causal_mask_function,

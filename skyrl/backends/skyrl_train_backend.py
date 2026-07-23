@@ -1021,13 +1021,13 @@ class SkyRLTrainBackend(AbstractBackend):
         # model_ids in find_batchable_sample); we route each request via the
         # `model` field in _sample_with_remote_client below.
         unique_models = set(prepared_batch.all_model_ids)
-        unknown = [mid for mid in unique_models if mid not in self._model_ids_to_role]
+        unknown = [mid for mid in unique_models if mid and mid not in self._model_ids_to_role]
         if unknown:
             error = types.ErrorResponse(
                 error=f"Sampling requested for unknown model_id(s): {sorted(unknown)}", status="error"
             )
             return {req_id: error for req_id, _, _, _, _ in prepared_batch.request_batch_slices}
-        non_policy = [mid for mid in unique_models if self._model_ids_to_role.get(mid) != "policy"]
+        non_policy = [mid for mid in unique_models if mid and self._model_ids_to_role.get(mid) != "policy"]
         if non_policy:
             error = types.ErrorResponse(
                 error=f"Sampling is only supported for policy models, got non-policy: {sorted(non_policy)}",
@@ -1046,11 +1046,19 @@ class SkyRLTrainBackend(AbstractBackend):
 
         # Resolve the inference-engine model name per request. With multi-LoRA
         # the adapter name on vLLM IS the Tinker model_id (registered by
-        # save_sampler_checkpoint via load_lora_adapter). Single-tenant /
-        # FFT path falls back to resolve_policy_model_name(cfg).
+        # save_sampler_checkpoint via load_lora_adapter). An empty Tinker
+        # model_id explicitly requests the untouched base model.
         fallback_model_name = resolve_policy_model_name(self._cfg)
+        base_model_name = (
+            self._cfg.generator.inference_engine.served_model_name
+            or self._cfg.trainer.policy.model.path
+        )
         per_request_models = [
-            mid if (self._base_lora_signature is not None and mid in self._model_ids_to_role) else fallback_model_name
+            base_model_name
+            if not mid
+            else mid
+            if (self._base_lora_signature is not None and mid in self._model_ids_to_role)
+            else fallback_model_name
             for mid in prepared_batch.all_model_ids
         ]
 
@@ -1065,6 +1073,7 @@ class SkyRLTrainBackend(AbstractBackend):
                     "prompt": model_input.model_dump(),
                     "num_samples": 1,
                     "sampling_params": sampling_params.model_dump(),
+                    "prompt_logprobs": prepared_batch.needs_prompt_logprobs,
                 }
 
                 session_id = prepared_batch.all_session_ids[i]
@@ -1146,7 +1155,7 @@ class SkyRLTrainBackend(AbstractBackend):
                 if prompt_logprobs_requested:
                     all_prompt_logprobs = first_output.get("prompt_logprobs")
                     if all_prompt_logprobs and len(all_prompt_logprobs) > 0:
-                        prompt_logprobs = all_prompt_logprobs[0]
+                        prompt_logprobs = all_prompt_logprobs
 
                 results[request_id] = types.SampleOutput(
                     sequences=sequences,
@@ -1189,6 +1198,7 @@ class SkyRLTrainBackend(AbstractBackend):
     def save_checkpoint(self, output_path, model_id: str) -> None:
         """Save full training checkpoint (model + optimizer + scheduler) as tar."""
         self._validate_model_state(model_id)
+        self._sleep_inference_engines()
         role = self._get_role(model_id)
 
         # Create temp directory for checkpoint on the same (shared) filesystem
@@ -1208,6 +1218,7 @@ class SkyRLTrainBackend(AbstractBackend):
     def load_checkpoint(self, checkpoint_path, model_id: str) -> None:
         """Load full training checkpoint (model + optimizer + scheduler) from tar."""
         self._validate_model_state(model_id)
+        self._sleep_inference_engines()
         role = self._get_role(model_id)
 
         # Extract tar to temp directory on the same (shared) filesystem as
@@ -1240,7 +1251,10 @@ class SkyRLTrainBackend(AbstractBackend):
             raise ValueError("save_sampler_checkpoint is only supported for policy models")
 
         # Lazily create inference engines on first sampling-related call
+        inference_was_initialized = self._inference_engines_initialized
         self._ensure_inference_engines()
+        if inference_was_initialized:
+            self._sleep_inference_engines()
 
         # Multi-LoRA: pass model_id so the dispatch swaps the right adapter in
         # before broadcasting and the worker registers it on vLLM under that

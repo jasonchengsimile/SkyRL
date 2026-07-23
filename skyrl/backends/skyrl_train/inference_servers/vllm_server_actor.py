@@ -18,7 +18,6 @@ from vllm.engine.arg_utils import AsyncEngineArgs
 from vllm.engine.async_llm_engine import AsyncLLMEngine
 from vllm.entrypoints.openai.api_server import (
     build_app,
-    create_server_socket,
     init_app_state,
 )
 from vllm.inputs import TokensPrompt
@@ -469,8 +468,6 @@ async def _build_and_serve_vllm_server(
     Shared by ``VLLMServerActor._run_server`` (Ray-actor deployment) and the
     standalone ``python -m`` entrypoint below.
     """
-    sock_addr = (cli_args.host, cli_args.port)
-    sock = create_server_socket(sock_addr)
     app = build_app(cli_args)
 
     # Initialize the engine (this loads the model - takes time)
@@ -513,7 +510,10 @@ async def _build_and_serve_vllm_server(
     # vllm's engine_error_handler reads app.state.server to call
     # terminate_if_errored; normally wired up by vllm's own launcher.
     app.state.server = server
-    await server.serve(sockets=[sock])
+    # Let uvicorn create the listening socket itself. With vLLM 0.23 inside a
+    # Ray async actor, handing it an already-bound socket can stall forever in
+    # loop.create_server() after application startup.
+    await server.serve()
 
 
 def _build_standalone_cli_args(argv: Optional[List[str]] = None) -> Namespace:

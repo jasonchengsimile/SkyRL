@@ -113,6 +113,11 @@ class HFModelWrapper(nn.Module):
 
             model_config = AutoConfig.from_pretrained(pretrain_or_model, trust_remote_code=True, **model_config_kwargs)
 
+            # Bootstrap GPT-OSS with eager attention; SkyRL installs its bundled
+            # custom flex implementation immediately after model construction.
+            if model_config.model_type == "gpt_oss":
+                self.attn_implementation = "eager"
+
             if language_model_only:
                 logger.info("[VLM] language_model_only=True, skipping vision encoder initialization")
             else:
